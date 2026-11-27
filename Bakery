@@ -1,0 +1,154 @@
+import java.util.LinkedList;
+import java.util.Queue;
+
+/**
+ * 스레드 간 협력 예제: 빵집 (생산자-소비자 문제)
+ *
+ * - 진열대 크기: 5
+ * - 제빵사 2명: 각자 빵 6개씩 생산 (총 12개)
+ * - 손님 3명: 각자 빵 4개씩 구매 (총 12개)
+ *
+ * 진열대가 꽉 차면 제빵사가 기다리고, 비어 있으면 손님이 기다린다.
+ */
+public class Bakery {
+
+    // 진열대: 공유 자원이자 락 객체
+    private static final Queue<String> shelf = new LinkedList<>();
+    private static final int CAPACITY = 5;
+
+    // 콘솔에 이상한 문자(←[32m 등)가 보이면 false로 바꿀 것
+    private static final boolean USE_COLOR = true;
+
+    // 출력용 (모두 synchronized (shelf) 안에서만 읽고 쓴다)
+    private static long startTime;
+    private static int fullWaitCount = 0;  // 제빵사가 기다린 횟수
+    private static int emptyWaitCount = 0; // 손님이 기다린 횟수
+
+    public static void main(String[] args) throws InterruptedException {
+        Thread baker1 = new Thread(() -> bake(6), "제빵사1");
+        Thread baker2 = new Thread(() -> bake(6), "제빵사2");
+        Thread customer1 = new Thread(() -> buy(4), "손님1");
+        Thread customer2 = new Thread(() -> buy(4), "손님2");
+        Thread customer3 = new Thread(() -> buy(4), "손님3");
+
+        printHeader();
+        startTime = System.currentTimeMillis();
+
+        Thread[] threads = {baker1, baker2, customer1, customer2, customer3};
+        for (Thread t : threads) t.start();
+        for (Thread t : threads) t.join();
+
+        printSummary();
+    }
+
+    // ---------------------------------------------------------
+    // 생산자: 빵을 만들어 진열대에 놓는다
+    // ---------------------------------------------------------
+    private static void bake(int count) {
+        String name = Thread.currentThread().getName();
+        try {
+            for (int i = 1; i <= count; i++) {
+                String bread = name + "의 빵" + i;
+
+                synchronized (shelf) {
+                    // if가 아니라 while: 깨어난 뒤 조건을 반드시 다시 확인
+                    while (shelf.size() == CAPACITY) {
+                        fullWaitCount++;
+                        log("대기", "진열대가 꽉 참");
+                        shelf.wait(); // 락을 반납하고 잠듦
+                    }
+                    shelf.add(bread);
+                    log("진열", bread);
+                    shelf.notifyAll(); // 빵을 기다리던 손님들을 깨움
+                }
+
+                Thread.sleep(50); // 빵 굽는 시간 (락 밖에서 수행)
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); // 인터럽트 상태 복원
+        }
+    }
+
+    // ---------------------------------------------------------
+    // 소비자: 진열대에서 빵을 가져간다
+    // ---------------------------------------------------------
+    private static void buy(int count) {
+        String name = Thread.currentThread().getName();
+        try {
+            for (int i = 1; i <= count; i++) {
+                synchronized (shelf) {
+                    while (shelf.isEmpty()) {
+                        emptyWaitCount++;
+                        log("대기", "진열대가 비어 있음");
+                        shelf.wait();
+                    }
+                    String bread = shelf.poll();
+                    log("구매", bread);
+                    shelf.notifyAll(); // 자리가 나길 기다리던 제빵사들을 깨움
+                }
+
+                Thread.sleep(300); // 빵 먹는 시간 (락 밖에서 수행)
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // ---------------------------------------------------------
+    // 출력 (반드시 synchronized (shelf) 안에서 호출)
+    // ---------------------------------------------------------
+    private static final String LINE = "---------+--------------+----------+------+----------------------";
+
+    private static void printHeader() {
+        System.out.println(LINE);
+        System.out.println("  시간   |    진열대    |  스레드  | 동작 | 내용");
+        System.out.println(LINE);
+    }
+
+    private static void log(String action, String detail) {
+        long time = System.currentTimeMillis() - startTime;
+        String name = Thread.currentThread().getName();
+
+        // 진열대 상태를 막대로 표현: 빵 3개면 [■■■□□]
+        StringBuilder bar = new StringBuilder();
+        for (int i = 0; i < CAPACITY; i++) {
+            bar.append(i < shelf.size() ? "■" : "□");
+        }
+
+        String line = String.format("%6dms | [%s] %d/%d | %s | %s | %s",
+                time, bar, shelf.size(), CAPACITY, pad(name, 8), action, detail);
+
+        System.out.println(paint(action, line));
+    }
+
+    private static void printSummary() {
+        System.out.println(LINE);
+        System.out.println("영업 종료");
+        System.out.println("  남은 빵          : " + shelf.size() + "개 (기대값: 0)");
+        System.out.println("  제빵사 대기 횟수 : " + fullWaitCount + "회 (진열대가 꽉 참)");
+        System.out.println("  손님 대기 횟수   : " + emptyWaitCount + "회 (진열대가 비어 있음)");
+    }
+
+    // 동작별 색상: 진열=초록, 구매=파랑, 대기=노랑
+    private static String paint(String action, String text) {
+        if (!USE_COLOR) return text;
+        String code;
+        switch (action) {
+            case "진열": code = "\u001B[32m"; break;
+            case "구매": code = "\u001B[36m"; break;
+            default:     code = "\u001B[33m"; break;
+        }
+        return code + text + "\u001B[0m";
+    }
+
+    // 한글은 콘솔에서 2칸을 차지하므로 그만큼 계산해서 오른쪽을 공백으로 채운다
+    private static String pad(String text, int width) {
+        int used = 0;
+        for (char c : text.toCharArray()) {
+            used += (c >= '가' && c <= '힣') ? 2 : 1;
+        }
+        StringBuilder sb = new StringBuilder(text);
+        for (int i = used; i < width; i++) sb.append(' ');
+        return sb.toString();
+    }
+}
